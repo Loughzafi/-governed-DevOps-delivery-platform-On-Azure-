@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+dist/
+build/
+.pytest_cache/
+.coverage
+*.zip
+deployment.json
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx

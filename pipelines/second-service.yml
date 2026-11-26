@@ -1,0 +1,20 @@
+trigger:
+  branches:
+    include:
+      - Devops
+      - main
+
+pr:
+  branches:
+    include:
+      - Devops
+      - main
+
+pool:
+  vmImage: ubuntu-latest
+
+stages:
+  - template: templates/stages/build-and-package.yml
+    parameters:
+      service: second_service
+      testDirectory: samples/second_service/tests

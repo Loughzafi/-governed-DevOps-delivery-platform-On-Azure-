@@ -1,0 +1,76 @@
+parameters:
+  - name: stageName
+    type: string
+  - name: displayName
+    type: string
+  - name: environmentName
+    type: string
+  - name: appName
+    type: string
+  - name: serviceConnection
+    type: string
+  - name: dependsOn
+    type: string
+
+stages:
+  - stage: ${{ parameters.stageName }}
+    displayName: ${{ parameters.displayName }}
+    dependsOn: ${{ parameters.dependsOn }}
+    condition: and(succeeded(), in(variables['Build.SourceBranch'], 'refs/heads/Devops', 'refs/heads/main'), ne(variables['Build.Reason'], 'PullRequest'))
+    jobs:
+      - deployment: Deploy_Web_App
+        displayName: Deploy the build artifact
+        environment: ${{ parameters.environmentName }}
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - download: current
+                  artifact: delivery-release
+
+                - bash: |
+                    set -euo pipefail
+                    package="$(Pipeline.Workspace)/delivery-release/release.zip"
+                    manifest="$(Pipeline.Workspace)/delivery-release/release.json"
+                    expected="$(jq -r '.sha256' "$manifest")"
+                    actual="$(sha256sum "$package" | cut -d' ' -f1)"
+                    if [[ "$expected" != "$actual" ]]; then
+                      echo "Release artifact digest does not match its manifest." >&2
+                      exit 1
+                    fi
+                  displayName: Verify release artifact digest
+
+                - task: AzureWebApp@1
+                  displayName: Deploy ZIP to Linux App Service
+                  inputs:
+                    azureSubscription: ${{ parameters.serviceConnection }}
+                    appType: webAppLinux
+                    appName: ${{ parameters.appName }}
+                    package: $(Pipeline.Workspace)/delivery-release/release.zip
+                    runtimeStack: PYTHON|3.12
+                    startUpCommand: python -m reference_api.app
+
+                - bash: |
+                    set -euo pipefail
+                    base_url="https://${APP_NAME}.azurewebsites.net"
+                    for attempt in $(seq 1 12); do
+                      if curl --fail --silent --show-error "${base_url}/healthz" > /dev/null; then
+                        break
+                      fi
+                      if [[ "$attempt" -eq 12 ]]; then
+                        echo "Health check did not succeed after deployment." >&2
+                        exit 1
+                      fi
+                      sleep 5
+                    done
+                    version="$(curl --fail --silent --show-error "${base_url}/version")"
+                    expected_service="$(jq -r '.service' "$MANIFEST_PATH")"
+                    expected_version="$(jq -r '.version' "$MANIFEST_PATH")"
+                    expected_commit="$(jq -r '.commit' "$MANIFEST_PATH")"
+                    jq -e --arg service "$expected_service" --arg version "$expected_version" --arg commit "$expected_commit" \
+                      '.service == $service and .version == $version and .commit == $commit' <<< "$version" > /dev/null
+                    echo "Health check passed and deployed version matches the release manifest."
+                  displayName: Check deployed health endpoint
+                  env:
+                    APP_NAME: ${{ parameters.appName }}
+                    MANIFEST_PATH: $(Pipeline.Workspace)/delivery-release/release.json

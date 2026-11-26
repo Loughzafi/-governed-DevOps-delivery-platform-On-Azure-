@@ -1,0 +1,34 @@
+parameters:
+  - name: service
+    type: string
+  - name: testDirectory
+    type: string
+
+stages:
+  - stage: Build_And_Package
+    displayName: Validate and package ${{ parameters.service }}
+    jobs:
+      - job: Validate_And_Package
+        displayName: Test and create release artifact
+        steps:
+          - task: UsePythonVersion@0
+            inputs:
+              versionSpec: '3.12'
+            displayName: Select Python 3.12
+
+          - script: python -m unittest discover -s "${{ parameters.testDirectory }}" -v
+            displayName: Run tests
+            env:
+              PYTHONPATH: $(Build.SourcesDirectory)/src
+
+          - script: >-
+              python scripts/package.py
+              --service "${{ parameters.service }}"
+              --output "$(Build.ArtifactStagingDirectory)/release"
+              --version "$(Build.BuildNumber)"
+              --commit "$(Build.SourceVersion)"
+            displayName: Create release ZIP and digest manifest
+
+          - publish: $(Build.ArtifactStagingDirectory)/release
+            artifact: delivery-release
+            displayName: Publish immutable run artifact

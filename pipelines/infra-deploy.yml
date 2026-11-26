@@ -1,0 +1,107 @@
+trigger: none
+pr: none
+
+pool:
+  vmImage: ubuntu-latest
+
+variables:
+  - name: azureServiceConnection
+    value: ''
+  - name: resourceGroupName
+    value: ''
+  - name: location
+    value: eastus2
+  - name: createResourceGroup
+    value: 'false'
+
+stages:
+  - stage: Preview_Infrastructure
+    displayName: Preview infrastructure changes
+    jobs:
+      - job: What_If
+        displayName: Compile Bicep and inspect what-if
+        steps:
+          - task: AzureCLI@2
+            displayName: Compile template and preview resources
+            inputs:
+              azureSubscription: $(azureServiceConnection)
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                set -euo pipefail
+
+                if [[ -z "$RESOURCE_GROUP_NAME" || -z "$LOCATION" ]]; then
+                  echo "Set resourceGroupName and location pipeline variables before running." >&2
+                  exit 1
+                fi
+
+                if [[ "$CREATE_RESOURCE_GROUP" == "true" ]]; then
+                  az group create \
+                    --name "$RESOURCE_GROUP_NAME" \
+                    --location "$LOCATION" \
+                    --tags project=governed-delivery-platform purpose=portfolio-lab \
+                    --output none
+                elif ! az group show --name "$RESOURCE_GROUP_NAME" --output none 2>/dev/null; then
+                  echo "Resource group does not exist. Create it first or set createResourceGroup=true." >&2
+                  exit 1
+                fi
+
+                az bicep build --file infra/main.bicep --stdout > /dev/null
+
+                az deployment group what-if \
+                  --resource-group "$RESOURCE_GROUP_NAME" \
+                  --name "delivery-platform-$(Build.BuildId)" \
+                  --template-file infra/main.bicep \
+                  --parameters @infra/main.parameters.json location="$LOCATION"
+            env:
+              RESOURCE_GROUP_NAME: $(resourceGroupName)
+              LOCATION: $(location)
+              CREATE_RESOURCE_GROUP: $(createResourceGroup)
+
+  - stage: Approve_Infrastructure
+    displayName: Approve infrastructure creation
+    dependsOn: Preview_Infrastructure
+    jobs:
+      - job: Wait_For_Approval
+        displayName: Review the what-if plan
+        pool: server
+        timeoutInMinutes: 1440
+        steps:
+          - task: ManualValidation@0
+            timeoutInMinutes: 1440
+            inputs:
+              instructions: Review the successful what-if output, target region, resource names, and expected subscription charges before approving.
+              onTimeout: reject
+
+  - stage: Provision_Infrastructure
+    displayName: Deploy approved Bicep infrastructure
+    dependsOn: Approve_Infrastructure
+    jobs:
+      - job: Deploy_Bicep
+        displayName: Deploy the Bicep template
+        steps:
+          - task: AzureCLI@2
+            displayName: Create resources from Bicep
+            inputs:
+              azureSubscription: $(azureServiceConnection)
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                set -euo pipefail
+
+                az deployment group create \
+                  --resource-group "$RESOURCE_GROUP_NAME" \
+                  --name "delivery-platform-$(Build.BuildId)" \
+                  --template-file infra/main.bicep \
+                  --parameters @infra/main.parameters.json location="$LOCATION" \
+                  --output json > deployment.json
+
+                jq '.properties.outputs | {
+                  webAppNames: .webAppNames.value,
+                  webAppUrls: .webAppUrls.value,
+                  appServicePlanName: .appServicePlanName.value,
+                  logAnalyticsWorkspaceName: .logAnalyticsWorkspaceName.value
+                }' deployment.json
+            env:
+              RESOURCE_GROUP_NAME: $(resourceGroupName)
+              LOCATION: $(location)
